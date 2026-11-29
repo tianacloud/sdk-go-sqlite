@@ -315,3 +315,217 @@ func TestDedicatedSessionUnrecognizedSQLErrorStillPoisons(t *testing.T) {
 		t.Fatalf("unknown operation replayed or cleaned up: requests=%d connects=%d", requests.Load(), connects.Load())
 	}
 }
+
+func TestDedicatedSessionAuxiliaryStepErrorsPreserveRawProtocolError(t *testing.T) {
+	t.Run("execute ok get_autocommit error", func(t *testing.T) {
+		cfg, _ := gatewayFixture(t, func(r io.Reader, w io.Writer) {
+			reader := bufio.NewReader(r)
+			if _, err := readPeer(reader); err != nil {
+				return
+			}
+			writeReply(w, `{"baton":"next","results":[{"type":"ok","response":{"type":"execute","result":`+emptyResult+`}},{"type":"error","error":{"code":"RESPONSE_TOO_LARGE","message":"autocommit step exceeded cap"}}]}`)
+			_, _ = readPeer(reader)
+		})
+		s, err := NewSession(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		_, err = s.Execute(context.Background(), "SELECT 1")
+		var typed *Error
+		if !errors.As(err, &typed) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		if typed.Code != "RESPONSE_TOO_LARGE" || typed.Message != "autocommit step exceeded cap" || !typed.OutcomeUnknown {
+			t.Fatalf("unexpected error: %+v", typed)
+		}
+		if typed.RequestID == "" || typed.RequestID != s.RequestID() {
+			t.Fatalf("RequestID = %q, session RequestID = %q", typed.RequestID, s.RequestID())
+		}
+		if got := err.Error(); got != "tiana sqlite: RESPONSE_TOO_LARGE: autocommit step exceeded cap (outcome unknown; do not replay)" {
+			t.Fatalf("Error() = %q", got)
+		}
+		if _, known := s.Autocommit(); known {
+			t.Fatal("poisoned session reported known autocommit")
+		}
+		if _, err = s.Execute(context.Background(), "SELECT 2"); err == nil {
+			t.Fatal("poisoned session reused")
+		}
+	})
+
+	t.Run("execute and autocommit ok close error", func(t *testing.T) {
+		cfg, _ := gatewayFixture(t, func(r io.Reader, w io.Writer) {
+			reader := bufio.NewReader(r)
+			if _, err := readPeer(reader); err != nil {
+				return
+			}
+			writeReply(w, `{"baton":null,"results":[{"type":"ok","response":{"type":"execute","result":`+emptyResult+`}},{"type":"ok","response":{"type":"get_autocommit","is_autocommit":true}},{"type":"error","error":{"code":"CUSTOM_CLOSE_ERR","message":"stream close rejected"}}]}`)
+			_, _ = readPeer(reader)
+		})
+		s, err := NewSession(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		_, err = s.ExecuteAndClose(context.Background(), "SELECT 1")
+		var typed *Error
+		if !errors.As(err, &typed) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		if typed.Code != "CUSTOM_CLOSE_ERR" || typed.Message != "stream close rejected" || !typed.OutcomeUnknown {
+			t.Fatalf("unexpected error: %+v", typed)
+		}
+		if typed.RequestID == "" || typed.RequestID != s.RequestID() {
+			t.Fatalf("RequestID = %q, session RequestID = %q", typed.RequestID, s.RequestID())
+		}
+		if got := err.Error(); got != "tiana sqlite: CUSTOM_CLOSE_ERR: stream close rejected (outcome unknown; do not replay)" {
+			t.Fatalf("Error() = %q", got)
+		}
+	})
+
+	t.Run("execute error not masked by get_autocommit error", func(t *testing.T) {
+		cfg, _ := gatewayFixture(t, func(r io.Reader, w io.Writer) {
+			reader := bufio.NewReader(r)
+			if _, err := readPeer(reader); err != nil {
+				return
+			}
+			writeReply(w, `{"baton":"next","results":[{"type":"error","error":{"code":"SQLITE_ERROR","message":"duplicate column name: merchant_id"}},{"type":"error","error":{"code":"RESPONSE_TOO_LARGE","message":"autocommit failed"}}]}`)
+			_, _ = readPeer(reader)
+		})
+		s, err := NewSession(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		_, err = s.Execute(context.Background(), "ALTER TABLE orders ADD COLUMN merchant_id TEXT")
+		var typed *Error
+		if !errors.As(err, &typed) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		if typed.Code != "SQLITE_ERROR" || typed.Message != "duplicate column name: merchant_id" || !typed.OutcomeUnknown {
+			t.Fatalf("primary SQL error masked or outcome not marked unknown: %+v", typed)
+		}
+		if typed.RequestID == "" || typed.RequestID != s.RequestID() {
+			t.Fatalf("RequestID = %q, session RequestID = %q", typed.RequestID, s.RequestID())
+		}
+		if !strings.Contains(err.Error(), "duplicate column name: merchant_id") {
+			t.Fatalf("Error() missing primary message: %q", err.Error())
+		}
+		if _, known := s.Autocommit(); known {
+			t.Fatal("poisoned session reported known autocommit")
+		}
+		if _, err = s.Execute(context.Background(), "SELECT 1"); err == nil {
+			t.Fatal("poisoned session reused")
+		}
+	})
+
+	t.Run("execute error not masked by close error", func(t *testing.T) {
+		cfg, _ := gatewayFixture(t, func(r io.Reader, w io.Writer) {
+			reader := bufio.NewReader(r)
+			if _, err := readPeer(reader); err != nil {
+				return
+			}
+			writeReply(w, `{"baton":null,"results":[{"type":"error","error":{"code":"SQLITE_ERROR","message":"duplicate column name: merchant_id"}},{"type":"ok","response":{"type":"get_autocommit","is_autocommit":true}},{"type":"error","error":{"code":"CUSTOM_CLOSE_ERR","message":"close failed"}}]}`)
+			_, _ = readPeer(reader)
+		})
+		s, err := NewSession(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		_, err = s.ExecuteAndClose(context.Background(), "ALTER TABLE orders ADD COLUMN merchant_id TEXT")
+		var typed *Error
+		if !errors.As(err, &typed) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		if typed.Code != "SQLITE_ERROR" || typed.Message != "duplicate column name: merchant_id" || !typed.OutcomeUnknown {
+			t.Fatalf("primary SQL error masked or outcome not marked unknown: %+v", typed)
+		}
+		if typed.RequestID == "" || typed.RequestID != s.RequestID() {
+			t.Fatalf("RequestID = %q, session RequestID = %q", typed.RequestID, s.RequestID())
+		}
+		if !strings.Contains(err.Error(), "duplicate column name: merchant_id") {
+			t.Fatalf("Error() missing primary message: %q", err.Error())
+		}
+	})
+
+	t.Run("standalone CloseContext protocol error", func(t *testing.T) {
+		cfg, _ := gatewayFixture(t, func(r io.Reader, w io.Writer) {
+			reader := bufio.NewReader(r)
+			req, err := readPeer(reader)
+			if err != nil {
+				return
+			}
+			writeReply(w, replyBody(req, true))
+			if _, err = readPeer(reader); err != nil {
+				return
+			}
+			writeReply(w, `{"baton":null,"results":[{"type":"error","error":{"code":"STREAM_CLOSE_ERROR","message":"cannot finalize stream"}}]}`)
+			_, _ = readPeer(reader)
+		})
+		s, err := NewSession(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Execute(context.Background(), "SELECT 1"); err != nil {
+			t.Fatal(err)
+		}
+		err = s.CloseContext(context.Background())
+		var typed *Error
+		if !errors.As(err, &typed) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		if typed.Code != "STREAM_CLOSE_ERROR" || typed.Message != "cannot finalize stream" || !typed.OutcomeUnknown {
+			t.Fatalf("unexpected CloseContext error: %+v", typed)
+		}
+		if typed.RequestID == "" || typed.RequestID != s.RequestID() {
+			t.Fatalf("RequestID = %q, session RequestID = %q", typed.RequestID, s.RequestID())
+		}
+		if got := err.Error(); got != "tiana sqlite: STREAM_CLOSE_ERROR: cannot finalize stream (outcome unknown; do not replay)" {
+			t.Fatalf("Error() = %q", got)
+		}
+	})
+
+	t.Run("ExecuteAndClose fallback close preserves remote error and cause", func(t *testing.T) {
+		cfg, _ := gatewayFixture(t, func(r io.Reader, w io.Writer) {
+			reader := bufio.NewReader(r)
+			req, err := readPeer(reader)
+			if err != nil {
+				return
+			}
+			writeReply(w, replyBody(req, false))
+			if _, err = readPeer(reader); err != nil {
+				return
+			}
+			writeReply(w, `{"baton":null,"results":[{"type":"error","error":{"code":"FALLBACK_CLOSE_ERR","message":"remote cleanup rejected"}}]}`)
+			_, _ = readPeer(reader)
+		})
+		s, err := NewSession(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if _, err = s.Execute(context.Background(), "BEGIN"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err = s.ExecuteAndClose(ctx, "SELECT 1")
+		var typed *Error
+		if !errors.As(err, &typed) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		if typed.Code != "FALLBACK_CLOSE_ERR" || typed.Message != "remote cleanup rejected" || !typed.OutcomeUnknown {
+			t.Fatalf("fallback close lost remote diagnostics: %+v", typed)
+		}
+		if typed.RequestID == "" || typed.RequestID != s.RequestID() {
+			t.Fatalf("RequestID = %q, session RequestID = %q", typed.RequestID, s.RequestID())
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("fallback close dropped wrapped cancel cause: %v", err)
+		}
+		if got := err.Error(); got != "tiana sqlite: FALLBACK_CLOSE_ERR: remote cleanup rejected (outcome unknown; do not replay)" {
+			t.Fatalf("Error() = %q", got)
+		}
+	})
+}

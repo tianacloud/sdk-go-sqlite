@@ -218,9 +218,9 @@ remaining an unknown outcome (`OutcomeUnknown=true`) and making the session
 unusable; malformed responses also remain unknown outcomes.
 
 Protocol errors returned by Hrana are passed through with their original `Code`
-and `Message` intact, without allowlist filtering or message redaction. Client
-credentials such as tokens and internal batons are never included in driver
-errors or formatted `Config`/`Connector` values.
+and `Message` intact, without allowlist filtering or message redaction. The
+client itself does not attach local credentials (tokens, keys, or internal
+batons) to driver/transport errors or formatted `Config`/`Connector` values.
 The driver emits no logs. HTTP redirects and Hrana base_url redirects are rejected.
 
 When a response is lost, its rotated baton may be unknown. Closing the transport

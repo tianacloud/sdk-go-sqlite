@@ -45,19 +45,22 @@ func (e Error) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, e.Error())
 func failure(code string, unknown bool, cause error) *Error {
 	return &Error{Code: code, OutcomeUnknown: unknown, cause: cause}
 }
-func sqlFailure(wireErr *wireError) *Error {
+func protocolFailure(wireErr *wireError, fallbackCode string, unknown bool) *Error {
 	code := wireErr.Code
 	msg := wireErr.Message
 	if code == "" && msg == "" {
-		code = "SQL_ERROR"
+		code = fallbackCode
 	}
-	unknown := true
-	switch code {
+	return &Error{Code: code, Message: msg, OutcomeUnknown: unknown}
+}
+func sqlFailure(wireErr *wireError) *Error {
+	diagnosed := protocolFailure(wireErr, "SQL_ERROR", true)
+	switch diagnosed.Code {
 	case "SQLITE_ERROR", "SQLITE_UNKNOWN", "SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_CONSTRAINT",
 		"SQLITE_READONLY", "SQLITE_MISMATCH", "SQLITE_RANGE", "SQLITE_TOOBIG", "SQLITE_FULL",
 		"SQLITE_ABORT", "SQLITE_INTERRUPT", "SQLITE_AUTH", "SQLITE_PERM", "ARGS_INVALID",
 		"ARGS_BOTH_POSITIONAL_AND_NAMED", "SQL_NO_STATEMENT", "SQL_MANY_STATEMENTS", "SQL_PARSE_ERROR":
-		unknown = false
+		diagnosed.OutcomeUnknown = false
 	}
-	return &Error{Code: code, Message: msg, OutcomeUnknown: unknown}
+	return diagnosed
 }

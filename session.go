@@ -195,24 +195,40 @@ func (c *conn) executeResult(ctx context.Context, query string, args []driver.Na
 	if err != nil {
 		return nil, err
 	}
-	if closing && wire[2].Type != "ok" {
-		c.bad = true
-		return nil, failure("CLOSE_UNCONFIRMED", true, nil)
-	}
-	if wire[1].Type != "ok" {
-		c.bad = true
-		return nil, failure("TRANSACTION_STATE_UNKNOWN", true, nil)
-	}
-	auto := *wire[1].Response.Autocommit
-	if expected == nil {
-		c.inTx = !auto
-	}
 	if wire[0].Type == "error" {
 		diagnosed := sqlFailure(wire[0].Error)
+		if wire[1].Type != "ok" {
+			c.bad = true
+			diagnosed.OutcomeUnknown = true
+			diagnosed.cause = protocolFailure(wire[1].Error, "TRANSACTION_STATE_UNKNOWN", true)
+			return nil, diagnosed
+		}
+		if closing && wire[2].Type != "ok" {
+			c.bad = true
+			diagnosed.OutcomeUnknown = true
+			diagnosed.cause = protocolFailure(wire[2].Error, "CLOSE_UNCONFIRMED", true)
+			return nil, diagnosed
+		}
+		auto := *wire[1].Response.Autocommit
+		if expected == nil {
+			c.inTx = !auto
+		}
 		if (expected != nil && auto != *expected) || diagnosed.OutcomeUnknown {
 			c.bad = true
 		}
 		return nil, diagnosed
+	}
+	if wire[1].Type != "ok" {
+		c.bad = true
+		return nil, protocolFailure(wire[1].Error, "TRANSACTION_STATE_UNKNOWN", true)
+	}
+	if closing && wire[2].Type != "ok" {
+		c.bad = true
+		return nil, protocolFailure(wire[2].Error, "CLOSE_UNCONFIRMED", true)
+	}
+	auto := *wire[1].Response.Autocommit
+	if expected == nil {
+		c.inTx = !auto
 	}
 	if expected != nil && auto != *expected {
 		c.bad = true
@@ -240,7 +256,7 @@ func (c *conn) closeContext(parent context.Context) error {
 		if err != nil {
 			closeErr = err
 		} else if response[0].Type != "ok" {
-			closeErr = failure("CLOSE_UNCONFIRMED", true, nil)
+			closeErr = protocolFailure(response[0].Error, "CLOSE_UNCONFIRMED", true)
 		}
 	}
 	c.closed = true
@@ -273,7 +289,11 @@ func (c *conn) Ping(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if r[0].Type != "ok" || *r[0].Response.Autocommit == c.inTx {
+	if r[0].Type != "ok" {
+		c.bad = true
+		return protocolFailure(r[0].Error, "TRANSACTION_STATE_UNKNOWN", true)
+	}
+	if *r[0].Response.Autocommit == c.inTx {
 		c.bad = true
 		return failure("TRANSACTION_STATE_UNKNOWN", true, nil)
 	}
