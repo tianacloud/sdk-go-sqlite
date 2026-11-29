@@ -100,21 +100,22 @@ func (c *conn) pipeline(ctx context.Context, requests []wireRequest, closing boo
 	}
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		var rejection struct{ Code string }
-		if !utf8.Valid(data) || json.Unmarshal(data, &rejection) != nil {
+		var rejection wireError
+		if !utf8.Valid(data) || json.Unmarshal(data, &rejection) != nil || (rejection.Code == "" && rejection.Message == "") {
 			return fail("HTTP_REJECTED")
 		}
-		switch rejection.Code {
-		case "BATON_INVALID":
+		if rejection.Code == "BATON_INVALID" {
 			// The App rejects the baton before executing any pipeline request.
 			// This operation did not run, but the old session is still lost.
 			c.bad = true
-			return nil, failure(rejection.Code, false, nil)
-		case "STREAM_EXPIRED", "STREAM_NOT_FOUND", "STREAM_LIMIT", "SERVICE_STOPPING", "REQUEST_TOO_LARGE":
-			return fail(rejection.Code)
-		default:
-			return fail("HTTP_REJECTED")
+			return nil, &Error{Code: rejection.Code, Message: rejection.Message}
 		}
+		c.bad = true
+		cause := requestCtx.Err()
+		if cause == nil && !time.Now().Before(deadline) {
+			cause = context.DeadlineExceeded
+		}
+		return nil, &Error{Code: rejection.Code, Message: rejection.Message, OutcomeUnknown: true, cause: cause}
 	}
 	var envelope wireEnvelope
 	if !utf8.Valid(data) || json.Unmarshal(data, &envelope) != nil || envelope.BaseURL != nil || len(envelope.Results) != len(requests) {
@@ -194,24 +195,37 @@ func (c *conn) executeResult(ctx context.Context, query string, args []driver.Na
 	if err != nil {
 		return nil, err
 	}
-	if closing && wire[2].Type != "ok" {
-		c.bad = true
-		return nil, failure("CLOSE_UNCONFIRMED", true, nil)
-	}
+	var auxErrs []*Error
 	if wire[1].Type != "ok" {
-		c.bad = true
-		return nil, failure("TRANSACTION_STATE_UNKNOWN", true, nil)
+		auxErrs = append(auxErrs, protocolFailure(wire[1].Error, "TRANSACTION_STATE_UNKNOWN", true))
 	}
-	auto := *wire[1].Response.Autocommit
-	if expected == nil {
-		c.inTx = !auto
+	if closing && wire[2].Type != "ok" {
+		auxErrs = append(auxErrs, protocolFailure(wire[2].Error, "CLOSE_UNCONFIRMED", true))
 	}
 	if wire[0].Type == "error" {
-		diagnosed := sqlFailure(wire[0].Error.Code)
+		diagnosed := sqlFailure(wire[0].Error)
+		if len(auxErrs) > 0 {
+			c.bad = true
+			diagnosed.OutcomeUnknown = true
+			diagnosed.cause = chainErrors(auxErrs)
+			return nil, diagnosed
+		}
+		auto := *wire[1].Response.Autocommit
+		if expected == nil {
+			c.inTx = !auto
+		}
 		if (expected != nil && auto != *expected) || diagnosed.OutcomeUnknown {
 			c.bad = true
 		}
 		return nil, diagnosed
+	}
+	if len(auxErrs) > 0 {
+		c.bad = true
+		return nil, chainErrors(auxErrs)
+	}
+	auto := *wire[1].Response.Autocommit
+	if expected == nil {
+		c.inTx = !auto
 	}
 	if expected != nil && auto != *expected {
 		c.bad = true
@@ -239,7 +253,7 @@ func (c *conn) closeContext(parent context.Context) error {
 		if err != nil {
 			closeErr = err
 		} else if response[0].Type != "ok" {
-			closeErr = failure("CLOSE_UNCONFIRMED", true, nil)
+			closeErr = protocolFailure(response[0].Error, "CLOSE_UNCONFIRMED", true)
 		}
 	}
 	c.closed = true
@@ -272,7 +286,11 @@ func (c *conn) Ping(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if r[0].Type != "ok" || *r[0].Response.Autocommit == c.inTx {
+	if r[0].Type != "ok" {
+		c.bad = true
+		return protocolFailure(r[0].Error, "TRANSACTION_STATE_UNKNOWN", true)
+	}
+	if *r[0].Response.Autocommit == c.inTx {
 		c.bad = true
 		return failure("TRANSACTION_STATE_UNKNOWN", true, nil)
 	}

@@ -70,7 +70,15 @@ func (s *Session) execute(ctx context.Context, query string, closing bool) (resu
 			s.closed = true
 			if s.conn != nil {
 				if closeErr := s.closeConnection(context.Background()); closeErr != nil {
-					err = failure("CLOSE_UNCONFIRMED", true, errors.Join(err, closeErr))
+					var closeTyped *Error
+					if errors.As(closeErr, &closeTyped) {
+						merged := *closeTyped
+						merged.OutcomeUnknown = true
+						merged.cause = errors.Join(err, closeTyped.cause)
+						err = &merged
+					} else {
+						err = failure("CLOSE_UNCONFIRMED", true, errors.Join(err, closeErr))
+					}
 				}
 			}
 		}()
@@ -127,6 +135,7 @@ func sessionErrorWithRequestID(err error, connection *conn) error {
 	if errors.As(err, &typed) && typed == err {
 		copy := *typed
 		copy.RequestID = connection.requestID
+		copy.cause = sessionErrorWithRequestID(typed.cause, connection)
 		return &copy
 	}
 	return err
