@@ -13,11 +13,12 @@ func TestBatonRejectionIsKnownButSessionIsLost(t *testing.T) {
 	for _, tc := range []struct {
 		name, body          string
 		incomplete, unknown bool
+		wantCode, wantMsg   string
 	}{
-		{"baton rejected", `{"code":"BATON_INVALID"}`, false, false},
-		{"malformed rejection", `{"code":"BATON_INVALID","Code":123}`, false, true},
-		{"incomplete rejection", `{"code":"BATON_INVALID"}`, true, true},
-		{"unrecognized rejection", `{"code":"OTHER"}`, false, true},
+		{"baton rejected", `{"code":"BATON_INVALID","message":"baton expired"}`, false, false, "BATON_INVALID", "baton expired"},
+		{"malformed rejection", `{"code":"BATON_INVALID","Code":123}`, false, true, "HTTP_REJECTED", ""},
+		{"incomplete rejection", `{"code":"BATON_INVALID"}`, true, true, "RESPONSE_INCOMPLETE_OR_TOO_LARGE", ""},
+		{"unrecognized rejection", `{"code":"OTHER","message":"custom rejection"}`, false, true, "OTHER", "custom rejection"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, connects := gatewayFixture(t, func(r io.Reader, w io.Writer) {
@@ -52,8 +53,8 @@ func TestBatonRejectionIsKnownButSessionIsLost(t *testing.T) {
 			if !errors.As(err, &typed) || typed.OutcomeUnknown != tc.unknown {
 				t.Fatalf("rejection: %v; want unknown=%t", err, tc.unknown)
 			}
-			if !tc.unknown && typed.Code != "BATON_INVALID" {
-				t.Fatal(typed)
+			if typed.Code != tc.wantCode || typed.Message != tc.wantMsg {
+				t.Fatalf("got code=%q message=%q; want code=%q message=%q", typed.Code, typed.Message, tc.wantCode, tc.wantMsg)
 			}
 			if _, known := s.Autocommit(); known {
 				t.Fatal("lost session state reported as known")

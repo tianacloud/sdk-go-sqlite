@@ -33,8 +33,10 @@ autocommit state invalidates the session and returns an explicit state error.
 Do not return ErrBadConn after any send: uncertain outcomes must never cause
 database/sql to replay writes. Mark unusable; Validator discards on return.
 A known bad connection before send may return ErrBadConn; Connector never does.
-SQL errors expose bounded allowlisted codes, not arbitrary server messages/SQL,
-parameters or tokens. Cancellation and malformed-reply/transport errors poison the session.
+Protocol errors pass through the raw Hrana error code and message without
+allowlist filtering or message redaction; client credentials (tokens, internal
+batons) remain redacted from client/transport errors. Cancellation and
+malformed-reply/transport errors poison the session.
 Close sends bounded Hrana close when usable; a confirmed stream close rolls back uncommitted work. Transport loss alone
 does not prove rollback: an unknown rotated baton can retain the transaction
 and locks until the App TTL cleanup.

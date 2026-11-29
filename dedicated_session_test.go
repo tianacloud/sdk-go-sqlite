@@ -289,7 +289,7 @@ func TestDedicatedSessionUnrecognizedSQLErrorStillPoisons(t *testing.T) {
 				t.Error("unknown response must not authorize cleanup")
 				return
 			}
-			writeReply(w, `{"baton":"unknown","results":[{"type":"error","error":{"code":"FUTURE_UNQUALIFIED_ERROR"}},{"type":"ok","response":{"type":"get_autocommit","is_autocommit":true}}]}`)
+			writeReply(w, `{"baton":"unknown","results":[{"type":"error","error":{"code":"FUTURE_UNQUALIFIED_ERROR","message":"unqualified engine error"}},{"type":"ok","response":{"type":"get_autocommit","is_autocommit":true}}]}`)
 		}
 	})
 	s, err := NewSession(cfg)
@@ -300,6 +300,9 @@ func TestDedicatedSessionUnrecognizedSQLErrorStillPoisons(t *testing.T) {
 	var e *Error
 	if !errors.As(err, &e) || !e.OutcomeUnknown {
 		t.Fatalf("unqualified code became retryable: %v", err)
+	}
+	if e.Code != "FUTURE_UNQUALIFIED_ERROR" || e.Message != "unqualified engine error" {
+		t.Fatalf("raw error fields not preserved: code=%q message=%q", e.Code, e.Message)
 	}
 	if _, known := s.Autocommit(); known {
 		t.Fatal("unknown response became known state")

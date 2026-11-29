@@ -52,12 +52,14 @@ type wireResponse struct {
 	Result     *wireResult `json:"result"`
 	Autocommit *bool       `json:"is_autocommit"`
 }
+type wireError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
 type wireStreamResult struct {
 	Type     string        `json:"type"`
 	Response *wireResponse `json:"response"`
-	Error    *struct {
-		Code string `json:"code"`
-	} `json:"error"`
+	Error    *wireError    `json:"error"`
 }
 type wireEnvelope struct {
 	Baton   *string            `json:"baton"`

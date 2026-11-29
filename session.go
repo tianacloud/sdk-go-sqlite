@@ -100,21 +100,22 @@ func (c *conn) pipeline(ctx context.Context, requests []wireRequest, closing boo
 	}
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		var rejection struct{ Code string }
-		if !utf8.Valid(data) || json.Unmarshal(data, &rejection) != nil {
+		var rejection wireError
+		if !utf8.Valid(data) || json.Unmarshal(data, &rejection) != nil || (rejection.Code == "" && rejection.Message == "") {
 			return fail("HTTP_REJECTED")
 		}
-		switch rejection.Code {
-		case "BATON_INVALID":
+		if rejection.Code == "BATON_INVALID" {
 			// The App rejects the baton before executing any pipeline request.
 			// This operation did not run, but the old session is still lost.
 			c.bad = true
-			return nil, failure(rejection.Code, false, nil)
-		case "STREAM_EXPIRED", "STREAM_NOT_FOUND", "STREAM_LIMIT", "SERVICE_STOPPING", "REQUEST_TOO_LARGE":
-			return fail(rejection.Code)
-		default:
-			return fail("HTTP_REJECTED")
+			return nil, &Error{Code: rejection.Code, Message: rejection.Message}
 		}
+		c.bad = true
+		cause := requestCtx.Err()
+		if cause == nil && !time.Now().Before(deadline) {
+			cause = context.DeadlineExceeded
+		}
+		return nil, &Error{Code: rejection.Code, Message: rejection.Message, OutcomeUnknown: true, cause: cause}
 	}
 	var envelope wireEnvelope
 	if !utf8.Valid(data) || json.Unmarshal(data, &envelope) != nil || envelope.BaseURL != nil || len(envelope.Results) != len(requests) {
@@ -207,7 +208,7 @@ func (c *conn) executeResult(ctx context.Context, query string, args []driver.Na
 		c.inTx = !auto
 	}
 	if wire[0].Type == "error" {
-		diagnosed := sqlFailure(wire[0].Error.Code)
+		diagnosed := sqlFailure(wire[0].Error)
 		if (expected != nil && auto != *expected) || diagnosed.OutcomeUnknown {
 			c.bad = true
 		}
