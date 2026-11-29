@@ -53,6 +53,15 @@ func protocolFailure(wireErr *wireError, fallbackCode string, unknown bool) *Err
 	}
 	return &Error{Code: code, Message: msg, OutcomeUnknown: unknown}
 }
+func chainErrors(errs []*Error) *Error {
+	if len(errs) == 0 {
+		return nil
+	}
+	for i := 0; i < len(errs)-1; i++ {
+		errs[i].cause = errs[i+1]
+	}
+	return errs[0]
+}
 func sqlFailure(wireErr *wireError) *Error {
 	diagnosed := protocolFailure(wireErr, "SQL_ERROR", true)
 	switch diagnosed.Code {

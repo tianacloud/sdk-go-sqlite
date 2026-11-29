@@ -528,4 +528,91 @@ func TestDedicatedSessionAuxiliaryStepErrorsPreserveRawProtocolError(t *testing.
 			t.Fatalf("Error() = %q", got)
 		}
 	})
+
+	t.Run("execute ok get_autocommit and close both error chained", func(t *testing.T) {
+		cfg, _ := gatewayFixture(t, func(r io.Reader, w io.Writer) {
+			reader := bufio.NewReader(r)
+			if _, err := readPeer(reader); err != nil {
+				return
+			}
+			writeReply(w, `{"baton":null,"results":[{"type":"ok","response":{"type":"execute","result":`+emptyResult+`}},{"type":"error","error":{"code":"AUTOCOMMIT_ERR","message":"autocommit step failed"}},{"type":"error","error":{"code":"CLOSE_STEP_ERR","message":"close step failed"}}]}`)
+			_, _ = readPeer(reader)
+		})
+		s, err := NewSession(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		_, err = s.ExecuteAndClose(context.Background(), "SELECT 1")
+		var first *Error
+		if !errors.As(err, &first) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		if first.Code != "AUTOCOMMIT_ERR" || first.Message != "autocommit step failed" || !first.OutcomeUnknown || first.RequestID == "" || first.RequestID != s.RequestID() {
+			t.Fatalf("unexpected top error: %+v (session reqID=%q)", first, s.RequestID())
+		}
+		var second *Error
+		if !errors.As(first.Unwrap(), &second) {
+			t.Fatalf("missing chained close error: %v", first.Unwrap())
+		}
+		if second.Code != "CLOSE_STEP_ERR" || second.Message != "close step failed" || !second.OutcomeUnknown || second.RequestID != s.RequestID() {
+			t.Fatalf("unexpected chained close error: %+v (session reqID=%q)", second, s.RequestID())
+		}
+		if second.Unwrap() != nil {
+			t.Fatalf("unexpected extra wrapped error: %v", second.Unwrap())
+		}
+		if _, known := s.Autocommit(); known {
+			t.Fatal("failed session reported known autocommit")
+		}
+		if _, err = s.Execute(context.Background(), "SELECT 2"); err == nil {
+			t.Fatal("failed session reused")
+		}
+	})
+
+	t.Run("execute get_autocommit and close all error chained", func(t *testing.T) {
+		cfg, _ := gatewayFixture(t, func(r io.Reader, w io.Writer) {
+			reader := bufio.NewReader(r)
+			if _, err := readPeer(reader); err != nil {
+				return
+			}
+			writeReply(w, `{"baton":null,"results":[{"type":"error","error":{"code":"SQLITE_ERROR","message":"duplicate column name: merchant_id"}},{"type":"error","error":{"code":"AUTOCOMMIT_ERR","message":"autocommit step failed"}},{"type":"error","error":{"code":"CLOSE_STEP_ERR","message":"close step failed"}}]}`)
+			_, _ = readPeer(reader)
+		})
+		s, err := NewSession(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		_, err = s.ExecuteAndClose(context.Background(), "ALTER TABLE orders ADD COLUMN merchant_id TEXT")
+		var first *Error
+		if !errors.As(err, &first) {
+			t.Fatalf("expected *Error, got %T: %v", err, err)
+		}
+		if first.Code != "SQLITE_ERROR" || first.Message != "duplicate column name: merchant_id" || !first.OutcomeUnknown || first.RequestID == "" || first.RequestID != s.RequestID() {
+			t.Fatalf("unexpected top SQL error: %+v (session reqID=%q)", first, s.RequestID())
+		}
+		var second *Error
+		if !errors.As(first.Unwrap(), &second) {
+			t.Fatalf("missing chained autocommit error: %v", first.Unwrap())
+		}
+		if second.Code != "AUTOCOMMIT_ERR" || second.Message != "autocommit step failed" || !second.OutcomeUnknown || second.RequestID != s.RequestID() {
+			t.Fatalf("unexpected chained autocommit error: %+v (session reqID=%q)", second, s.RequestID())
+		}
+		var third *Error
+		if !errors.As(second.Unwrap(), &third) {
+			t.Fatalf("missing chained close error: %v", second.Unwrap())
+		}
+		if third.Code != "CLOSE_STEP_ERR" || third.Message != "close step failed" || !third.OutcomeUnknown || third.RequestID != s.RequestID() {
+			t.Fatalf("unexpected chained close error: %+v (session reqID=%q)", third, s.RequestID())
+		}
+		if third.Unwrap() != nil {
+			t.Fatalf("unexpected extra wrapped error: %v", third.Unwrap())
+		}
+		if _, known := s.Autocommit(); known {
+			t.Fatal("failed session reported known autocommit")
+		}
+		if _, err = s.Execute(context.Background(), "SELECT 2"); err == nil {
+			t.Fatal("failed session reused")
+		}
+	})
 }

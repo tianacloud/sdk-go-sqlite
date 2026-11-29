@@ -135,6 +135,7 @@ func sessionErrorWithRequestID(err error, connection *conn) error {
 	if errors.As(err, &typed) && typed == err {
 		copy := *typed
 		copy.RequestID = connection.requestID
+		copy.cause = sessionErrorWithRequestID(typed.cause, connection)
 		return &copy
 	}
 	return err

@@ -195,18 +195,19 @@ func (c *conn) executeResult(ctx context.Context, query string, args []driver.Na
 	if err != nil {
 		return nil, err
 	}
+	var auxErrs []*Error
+	if wire[1].Type != "ok" {
+		auxErrs = append(auxErrs, protocolFailure(wire[1].Error, "TRANSACTION_STATE_UNKNOWN", true))
+	}
+	if closing && wire[2].Type != "ok" {
+		auxErrs = append(auxErrs, protocolFailure(wire[2].Error, "CLOSE_UNCONFIRMED", true))
+	}
 	if wire[0].Type == "error" {
 		diagnosed := sqlFailure(wire[0].Error)
-		if wire[1].Type != "ok" {
+		if len(auxErrs) > 0 {
 			c.bad = true
 			diagnosed.OutcomeUnknown = true
-			diagnosed.cause = protocolFailure(wire[1].Error, "TRANSACTION_STATE_UNKNOWN", true)
-			return nil, diagnosed
-		}
-		if closing && wire[2].Type != "ok" {
-			c.bad = true
-			diagnosed.OutcomeUnknown = true
-			diagnosed.cause = protocolFailure(wire[2].Error, "CLOSE_UNCONFIRMED", true)
+			diagnosed.cause = chainErrors(auxErrs)
 			return nil, diagnosed
 		}
 		auto := *wire[1].Response.Autocommit
@@ -218,13 +219,9 @@ func (c *conn) executeResult(ctx context.Context, query string, args []driver.Na
 		}
 		return nil, diagnosed
 	}
-	if wire[1].Type != "ok" {
+	if len(auxErrs) > 0 {
 		c.bad = true
-		return nil, protocolFailure(wire[1].Error, "TRANSACTION_STATE_UNKNOWN", true)
-	}
-	if closing && wire[2].Type != "ok" {
-		c.bad = true
-		return nil, protocolFailure(wire[2].Error, "CLOSE_UNCONFIRMED", true)
+		return nil, chainErrors(auxErrs)
 	}
 	auto := *wire[1].Response.Autocommit
 	if expected == nil {
